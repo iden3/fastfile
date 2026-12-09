@@ -36,8 +36,10 @@ class FastFile {
         this.maxPagesLoaded = Math.floor( cacheSize / this.pageSize)+1;
         this.pages = {};
         this.pendingLoads = [];
+        this.firstPendingLoad = 0;
         this.writing = false;
         this.reading = false;
+        this.loadScheduled = false;
         this.avBuffs = [];
         this.history = {};
         this.maxPromises = 1 << 10;
@@ -62,8 +64,8 @@ class FastFile {
         if (!self.logHistory) return;
         logEntry.push("==" + s+ " " +p);
         let S = "";
-        for (let i=0; i<self.pendingLoads.length; i++) {
-            if (self.pendingLoads[i].page == p) S = S + " " + i;
+        for (let i=self.firstPendingLoad; i<self.pendingLoads.length; i++) {
+            if (self.pendingLoads[i].page == p) S = S + " " + (i - self.firstPendingLoad);
         }
         if (S) logEntry.push("Pending loads:"+S);
         if (typeof self.pages[p] != "undefined") {
@@ -92,6 +94,20 @@ class FastFile {
     }
 
 
+    // Asks for a call to _triggerLoad in the next turn of the event loop, unless one is
+    // already asked for. A call that leaves loads pending asks for the next one, and each
+    // round of writes that finishes asks for one too. Without this limit all of them stay
+    // alive while there are loads pending, one more for each round of writes, and a write
+    // of many pages takes a time that grows with the square of the number of pages.
+    _scheduleLoad() {
+        const self = this;
+        if (self.loadScheduled) return;
+        self.loadScheduled = true;
+        setImmediate(() => {
+            self.loadScheduled = false;
+            self._triggerLoad();
+        });
+    }
 
     _triggerLoad() {
         const self = this;
@@ -111,20 +127,23 @@ class FastFile {
 
         const ops = [];
 
-        // The loads are taken from the head of the queue with an index, and they are
-        // removed with one splice after the loop. A shift() for each load copies the
-        // whole queue each time when it is big, and a read of many pages takes a time
-        // that grows with the square of the number of pages.
-        let nLoads = 0;
+        // The loads are taken from the head of the queue with an index, and the ones
+        // that are taken stay in the array, before firstPendingLoad, until they are
+        // half of it or more. Removing them moves the rest of the queue: a shift() for
+        // each load, or a splice() in each call when a call can take only a few, makes
+        // a read or a write of many pages take a time that grows with the square of
+        // the number of pages. The array is emptied when all its loads are taken, so
+        // its length still says if there are loads pending.
+        let nextLoad = self.firstPendingLoad;
 
         // while pending loads and
         //     the page is loaded or I can recover one.
         while (
-            (nLoads < self.pendingLoads.length) &&
-            (   (typeof self.pages[self.pendingLoads[nLoads].page] != "undefined" )
+            (nextLoad < self.pendingLoads.length) &&
+            (   (typeof self.pages[self.pendingLoads[nextLoad].page] != "undefined" )
             ||(  (freePages>0)
                 ||(deletablePages.length>0)))) {
-            const load = self.pendingLoads[nLoads++];
+            const load = self.pendingLoads[nextLoad++];
             if (typeof self.pages[load.page] != "undefined") {
                 self.pages[load.page].pendingOps ++;
                 const idx = deletablePages.indexOf(load.page);
@@ -171,7 +190,15 @@ class FastFile {
                 }
             }
         }
-        self.pendingLoads.splice(0, nLoads);
+        if (nextLoad == self.pendingLoads.length) {
+            self.pendingLoads = [];
+            self.firstPendingLoad = 0;
+        } else if (nextLoad*2 >= self.pendingLoads.length) {
+            self.pendingLoads.splice(0, nextLoad);
+            self.firstPendingLoad = 0;
+        } else {
+            self.firstPendingLoad = nextLoad;
+        }
         // if (ops.length>1) console.log(ops.length);
 
         // This avoids 'too many promises for Promise.all' error
@@ -184,7 +211,7 @@ class FastFile {
 
         Promise.all(opsWrapper).then( () => {
             self.reading = false;
-            if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
+            if (self.pendingLoads.length>0) self._scheduleLoad();
             self._tryClose();
         });
 
@@ -238,7 +265,7 @@ class FastFile {
                 self.writing = false;
                 setImmediate(self._triggerWrite.bind(self));
                 self._tryClose();
-                if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
+                if (self.pendingLoads.length>0) self._scheduleLoad();
             });
         }
     }
@@ -341,7 +368,7 @@ class FastFile {
             r = r-l;
             p ++;
             o = 0;
-            if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
+            if (self.pendingLoads.length>0) self._scheduleLoad();
         }
 
         this.pos = pos + len;
@@ -488,7 +515,7 @@ class FastFile {
             currentPosition = self.pos;
             currentPage++;
 
-            if (self.pendingLoads.length > 0) setImmediate(self._triggerLoad.bind(self));
+            if (self.pendingLoads.length > 0) self._scheduleLoad();
         }
 
         return str;
