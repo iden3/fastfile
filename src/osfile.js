@@ -103,14 +103,20 @@ class FastFile {
 
         const ops = [];
 
+        // The loads are taken from the head of the queue with an index, and they are
+        // removed with one splice after the loop. A shift() for each load copies the
+        // whole queue each time when it is big, and a read of many pages takes a time
+        // that grows with the square of the number of pages.
+        let nLoads = 0;
+
         // while pending loads and
         //     the page is loaded or I can recover one.
         while (
-            (self.pendingLoads.length>0) &&
-            (   (typeof self.pages[self.pendingLoads[0].page] != "undefined" )
+            (nLoads < self.pendingLoads.length) &&
+            (   (typeof self.pages[self.pendingLoads[nLoads].page] != "undefined" )
             ||(  (freePages>0)
                 ||(deletablePages.length>0)))) {
-            const load = self.pendingLoads.shift();
+            const load = self.pendingLoads[nLoads++];
             if (typeof self.pages[load.page] != "undefined") {
                 self.pages[load.page].pendingOps ++;
                 const idx = deletablePages.indexOf(load.page);
@@ -157,6 +163,7 @@ class FastFile {
                 }
             }
         }
+        self.pendingLoads.splice(0, nLoads);
         // if (ops.length>1) console.log(ops.length);
 
         // This avoids 'too many promises for Promise.all' error
