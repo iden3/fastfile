@@ -36,7 +36,16 @@
     "eslint": "^10.16.0",
     "ffjavascript": "^0.3.0",
     "globals": "^16.5.0",
-    "mocha": "^10.0.0",
+    "mocha": "^12.0.3",
     "rollup": "^2.80.0"
+  },
+  "overrides": {
+    "mocha": {
+      "glob": "^15.0.3",
+      "minimatch": "^11.0.12"
+    }
+  },
+  "allowScripts": {
+    "fsevents": false
   }
 }
