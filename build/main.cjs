@@ -40,6 +40,7 @@ class FastFile {
         this.reading = false;
         this.avBuffs = [];
         this.history = {};
+        this.maxPromises = 1 << 10;
     }
 
     _loadPage(p) {
@@ -110,14 +111,20 @@ class FastFile {
 
         const ops = [];
 
+        // The loads are taken from the head of the queue with an index, and they are
+        // removed with one splice after the loop. A shift() for each load copies the
+        // whole queue each time when it is big, and a read of many pages takes a time
+        // that grows with the square of the number of pages.
+        let nLoads = 0;
+
         // while pending loads and
         //     the page is loaded or I can recover one.
         while (
-            (self.pendingLoads.length>0) &&
-            (   (typeof self.pages[self.pendingLoads[0].page] != "undefined" )
-              ||(  (freePages>0)
-                 ||(deletablePages.length>0)))) {
-            const load = self.pendingLoads.shift();
+            (nLoads < self.pendingLoads.length) &&
+            (   (typeof self.pages[self.pendingLoads[nLoads].page] != "undefined" )
+            ||(  (freePages>0)
+                ||(deletablePages.length>0)))) {
+            const load = self.pendingLoads[nLoads++];
             if (typeof self.pages[load.page] != "undefined") {
                 self.pages[load.page].pendingOps ++;
                 const idx = deletablePages.indexOf(load.page);
@@ -164,9 +171,18 @@ class FastFile {
                 }
             }
         }
+        self.pendingLoads.splice(0, nLoads);
         // if (ops.length>1) console.log(ops.length);
 
-        Promise.all(ops).then( () => {
+        // This avoids 'too many promises for Promise.all' error
+        const opsWrapper = [];
+        for (let from=0; from<ops.length; from+=this.maxPromises) {
+            let to = Math.min(from+this.maxPromises, ops.length);
+            const opsSlice = ops.slice(from, to);
+            opsWrapper.push(Promise.all(opsSlice));
+        }
+
+        Promise.all(opsWrapper).then( () => {
             self.reading = false;
             if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
             self._tryClose();
