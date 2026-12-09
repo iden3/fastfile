@@ -49,6 +49,38 @@ describe("fastfile testing suite for osfile", function () {
         expect(fd.readString(0)).to.be.rejectedWith("Reading a closing file");
         await fs.promises.unlink(fileName);
     });
+
+    it("should not give more promises than its limit to Promise.all in a read of many pages", async () => {
+        // Promise.all fails with more than 2^21 promises, and a read that is bigger than the
+        // cache loads all its pages at once. Here the limit is lowered, so 1024 pages are enough
+        const data = new Uint8Array(1024*4096);
+        for (let i=0; i<data.length; i++) data[i] = (i*7 + (i >> 9)) & 0xFF;
+        await fs.promises.writeFile(fileName, data);
+
+        const fd = await fastFile.readExisting(fileName, 1024, 4096);
+        fd.maxPromises = Math.ceil(Math.sqrt(fd.totalPages));
+        assert(fd.totalPages > fd.maxPromises);
+
+        const all = Promise.all;
+        let maxPromises = 0;
+        Promise.all = function (promises) {
+            maxPromises = Math.max(maxPromises, promises.length);
+            return all.call(Promise, promises);
+        };
+        let buff;
+        try {
+            buff = await fd.read(data.length, 0);
+        } finally {
+            Promise.all = all;
+        }
+
+        assert(maxPromises > 0);
+        assert(maxPromises <= fd.maxPromises, `Promise.all got ${maxPromises} promises and the limit is ${fd.maxPromises}`);
+        assert(Buffer.compare(buff, data) == 0);
+
+        await fd.close();
+        await fs.promises.unlink(fileName);
+    });
 });
 
 
