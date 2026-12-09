@@ -30,6 +30,7 @@ class FastFile {
         this.pendingLoads = [];
         this.writing = false;
         this.reading = false;
+        this.loadScheduled = false;
         this.avBuffs = [];
         this.history = {};
         this.maxPromises = 1 << 10;
@@ -84,6 +85,20 @@ class FastFile {
     }
 
 
+    // Asks for a call to _triggerLoad in the next turn of the event loop, unless one is
+    // already asked for. A call that leaves loads pending asks for the next one, and each
+    // round of writes that finishes asks for one too. Without this limit all of them stay
+    // alive while there are loads pending, one more for each round of writes, and a write
+    // of many pages takes a time that grows with the square of the number of pages.
+    _scheduleLoad() {
+        const self = this;
+        if (self.loadScheduled) return;
+        self.loadScheduled = true;
+        setImmediate(() => {
+            self.loadScheduled = false;
+            self._triggerLoad();
+        });
+    }
 
     _triggerLoad() {
         const self = this;
@@ -176,7 +191,7 @@ class FastFile {
 
         Promise.all(opsWrapper).then( () => {
             self.reading = false;
-            if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
+            if (self.pendingLoads.length>0) self._scheduleLoad();
             self._tryClose();
         });
 
@@ -230,7 +245,7 @@ class FastFile {
                 self.writing = false;
                 setImmediate(self._triggerWrite.bind(self));
                 self._tryClose();
-                if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
+                if (self.pendingLoads.length>0) self._scheduleLoad();
             });
         }
     }
@@ -333,7 +348,7 @@ class FastFile {
             r = r-l;
             p ++;
             o = 0;
-            if (self.pendingLoads.length>0) setImmediate(self._triggerLoad.bind(self));
+            if (self.pendingLoads.length>0) self._scheduleLoad();
         }
 
         this.pos = pos + len;
@@ -480,7 +495,7 @@ class FastFile {
             currentPosition = self.pos;
             currentPage++;
 
-            if (self.pendingLoads.length > 0) setImmediate(self._triggerLoad.bind(self));
+            if (self.pendingLoads.length > 0) self._scheduleLoad();
         }
 
         return str;
