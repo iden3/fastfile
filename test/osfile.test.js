@@ -81,6 +81,53 @@ describe("fastfile testing suite for osfile", function () {
         await fd.close();
         await fs.promises.unlink(fileName);
     });
+
+    it("should not pile up calls to the load of pages in a write of many pages", async () => {
+        // A write of more pages than the cache has goes in rounds: it waits for the pages
+        // that are written to the disk to load the next ones. Each round used to leave one
+        // more call to _triggerLoad that repeated itself in every turn of the event loop,
+        // so the time grew with the square of the number of pages
+        const fd = await fastFile.createOverride(fileName, 1 << 15, 1 << 12);
+        const nPages = 2048;
+        assert(nPages >= 100*fd.maxPagesLoaded);
+
+        const data = new Uint8Array(nPages*fd.pageSize);
+        for (let i=0; i<data.length; i++) data[i] = (i*11 + (i >> 10)) & 0xFF;
+
+        // Counts the calls to _triggerLoad in each turn of the event loop
+        const triggerLoad = fd._triggerLoad;
+        let calls = 0;
+        let maxCalls = 0;
+        fd._triggerLoad = function () {
+            calls ++;
+            return triggerLoad.call(this);
+        };
+        let counting = true;
+        const nextTurn = () => {
+            maxCalls = Math.max(maxCalls, calls);
+            calls = 0;
+            if (counting) setImmediate(nextTurn);
+        };
+        setImmediate(nextTurn);
+
+        try {
+            await fd.write(data, 0);
+        } finally {
+            counting = false;
+        }
+        await fd.close();
+
+        // With only one call scheduled at a time there is one in a turn, and the limit
+        // here leaves some room. Without it there are as many as rounds of writes, more
+        // than 200 in this write
+        assert(maxCalls > 0);
+        assert(maxCalls <= 4, `_triggerLoad was called ${maxCalls} times in one turn of the event loop`);
+
+        const written = await fs.promises.readFile(fileName);
+        assert(Buffer.compare(written, data) == 0);
+
+        await fs.promises.unlink(fileName);
+    });
 });
 
 
